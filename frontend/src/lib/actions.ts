@@ -1,7 +1,12 @@
 "use server";
 
 import { headers } from "next/headers";
-import { coerceArgInput, decodeAnyXdr, type XdrDecodeResult } from "./xdr";
+import {
+  coerceArgInput,
+  decodeAnyXdr,
+  type XdrDecodeResult,
+  type XdrTypeSelection,
+} from "./xdr";
 import {
   lookupStorageEntry,
   parseStorageKeyInput,
@@ -52,7 +57,10 @@ export async function lookupStorageKeyAction(
 const XDR_INPUT_LIMIT = 64 * 1024; // 64 KB of base64
 
 export async function decodeXdrAction(
-  input: string
+  input: string,
+  // "auto" (the default) detects the type; naming a type decodes as that
+  // type, for blobs that round-trip as several types or as none of them.
+  type: XdrTypeSelection = "auto"
 ): Promise<XdrDecodeResult | { error: string }> {
   // No route mirrors this action, so it gets the default per-scope limit.
   const limited = await rateLimitAction(headers(), { scope: "xdr-decode" });
@@ -63,13 +71,15 @@ export async function decodeXdrAction(
       error: `Input too large — maximum is ${XDR_INPUT_LIMIT / 1024} KB of base64.`,
     };
   }
-  const result = decodeAnyXdr(input);
-  return (
-    result ?? {
-      error:
-        "Not valid XDR of a type Prism recognizes (transaction envelope/result/meta, ledger entry or key, contract spec entry, or ScVal).",
-    }
-  );
+  const requestedType = type ?? "auto";
+  const result = decodeAnyXdr(input, requestedType);
+  if (result) return result;
+  return {
+    error:
+      requestedType !== "auto"
+        ? `Not valid XDR as ${requestedType}. Try a different type, or switch back to auto-detect.`
+        : "Not valid XDR of a type Prism recognizes (transaction envelope/result/meta, ledger entry or key, contract spec entry, or ScVal).",
+  };
 }
 
 export async function simulateInvocationAction(

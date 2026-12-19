@@ -35,7 +35,20 @@ export {
   decodeSimulationFootprint,
   describeLedgerKey,
 } from "./simulation";
-export { identifyXdr, base64FromQueryParam, decodeAnyXdr } from "./identify";
-export type { XdrTypeName, XdrField, XdrDecodeResult } from "./identify";
+export {
+  identifyXdr,
+  identifyAllXdr,
+  identifyXdrCandidates,
+  base64FromQueryParam,
+  decodeAnyXdr,
+  CANDIDATE_XDR_TYPES,
+  isXdrTypeName,
+} from "./identify";
+export type {
+  XdrTypeName,
+  XdrTypeSelection,
+  XdrField,
+  XdrDecodeResult,
+} from "./identify";
 export { decodeTransactionFailure } from "./failure";
 export type { TransactionFailure, TransactionFailureResult } from "./failure";

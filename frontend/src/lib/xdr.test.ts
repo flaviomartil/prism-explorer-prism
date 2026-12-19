@@ -21,6 +21,9 @@ import {
   coerceArgInput,
   parseContractSpec,
   identifyXdr,
+  identifyAllXdr,
+  identifyXdrCandidates,
+  isXdrTypeName,
   decodeAnyXdr,
   parseContractEvents,
   parseContractTypes,
@@ -426,6 +429,71 @@ describe("identifyXdr", () => {
       .subarray(0, 20)
       .toString("base64");
     expect(identifyXdr(truncated)).not.toBe("TransactionEnvelope");
+  });
+});
+
+describe("identifyAllXdr / user-chosen types (issue #449)", () => {
+  // Eight zero bytes: a TransactionMeta v0 (version 0, fee 0) and an
+  // ScVal bool false are the same bytes, so this blob round-trips as both.
+  const ambiguous = xdr.ScVal.scvBool(false).toXDR("base64");
+
+  it("lists every candidate type a blob round-trips as", () => {
+    expect(ambiguous).toBe("AAAAAAAAAAA=");
+    expect(identifyAllXdr(ambiguous)).toEqual(["TransactionMeta", "ScVal"]);
+    expect(identifyXdrCandidates(ambiguous)).toEqual(identifyAllXdr(ambiguous));
+    // Auto-detect still picks the first candidate, as before.
+    expect(identifyXdr(ambiguous)).toBe("TransactionMeta");
+  });
+
+  it("returns a single candidate for an unambiguous blob", () => {
+    const envelope = buildEnvelope(Keypair.random()).toXDR();
+    expect(identifyAllXdr(envelope)).toEqual(["TransactionEnvelope"]);
+    expect(identifyAllXdr("not valid xdr")).toEqual([]);
+    expect(identifyAllXdr("")).toEqual([]);
+  });
+
+  it("auto-decode of an ambiguous blob lists all candidates", () => {
+    const result = decodeAnyXdr(ambiguous);
+    expect(result?.type).toBe("TransactionMeta");
+    expect(result?.candidates).toEqual(["TransactionMeta", "ScVal"]);
+  });
+
+  it("decodes an ambiguous blob as either type when one is chosen", () => {
+    const asScVal = decodeAnyXdr(ambiguous, "ScVal");
+    expect(asScVal?.type).toBe("ScVal");
+    expect(asScVal?.partial).toBe(false);
+    expect(asScVal?.candidates).toEqual(["TransactionMeta", "ScVal"]);
+    const scValFields = Object.fromEntries(
+      asScVal!.fields.map((f) => [f.label, f.value])
+    );
+    expect(scValFields["ScVal type"]).toBe("scvBool");
+    expect(scValFields["Value"]).toBe("false");
+
+    const asMeta = decodeAnyXdr(ambiguous, "TransactionMeta");
+    expect(asMeta?.type).toBe("TransactionMeta");
+    const metaFields = Object.fromEntries(
+      asMeta!.fields.map((f) => [f.label, f.value])
+    );
+    expect(metaFields["Meta version"]).toBe("v0");
+  });
+
+  it("does not list candidates when only one type round-trips", () => {
+    const result = decodeAnyXdr(xdr.ScVal.scvU32(99).toXDR("base64"));
+    expect(result?.type).toBe("ScVal");
+    expect(result?.candidates).toBeUndefined();
+  });
+
+  it("returns null when a chosen type does not parse the blob", () => {
+    const symbol = xdr.ScVal.scvSymbol("counter").toXDR("base64");
+    expect(decodeAnyXdr(symbol, "TransactionEnvelope")).toBeNull();
+    expect(decodeAnyXdr(ambiguous, "LedgerKey")).toBeNull();
+  });
+
+  it("returns null for an unknown chosen type and validates type names", () => {
+    expect(decodeAnyXdr(ambiguous, "Nope" as never)).toBeNull();
+    expect(isXdrTypeName("ScVal")).toBe(true);
+    expect(isXdrTypeName("auto")).toBe(false);
+    expect(isXdrTypeName(42)).toBe(false);
   });
 });
 

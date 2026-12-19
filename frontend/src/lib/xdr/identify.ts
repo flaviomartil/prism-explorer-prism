@@ -13,28 +13,18 @@ import {
   v1Tx,
 } from "./invocation";
 import { specTypeToString } from "./spec";
+import {
+  CANDIDATE_XDR_TYPES,
+  isXdrTypeName,
+  type XdrTypeName,
+  type XdrTypeSelection,
+} from "./candidates";
 
-/**
- * XDR types the decoder will try when handed an unlabelled base64 blob, in the
- * order it tries them. ScVal sits last on purpose: it is by far the most
- * permissive type, so anything that also parses as a richer type should be
- * reported as that type instead.
- */
-const CANDIDATE_XDR_TYPES = [
-  "TransactionEnvelope",
-  "TransactionResult",
-  "TransactionMeta",
-  "LedgerEntry",
-  "LedgerKey",
-  "ScSpecEntry",
-  "SorobanAuthorizationEntry",
-  "SorobanTransactionData",
-  "ContractEvent",
-  "DiagnosticEvent",
-  "ScVal",
-] as const;
-
-export type XdrTypeName = (typeof CANDIDATE_XDR_TYPES)[number];
+// Re-exported so callers that already import the type names from here (or
+// from "@/lib/xdr") keep working; the definitions live in ./candidates so
+// the client-side form can list them without importing the SDK.
+export { CANDIDATE_XDR_TYPES, isXdrTypeName };
+export type { XdrTypeName, XdrTypeSelection };
 
 export interface XdrField {
   label: string;
@@ -49,6 +39,12 @@ export interface XdrDecodeResult {
    * summarized, so `fields` is empty and the reader should be told so.
    */
   partial: boolean;
+  /**
+   * Every candidate type this blob round-trips as, in candidate order.
+   * Present only when there is more than one, so the reader can be told the
+   * blob is ambiguous and offered the other interpretations.
+   */
+  candidates?: XdrTypeName[];
 }
 
 /**
@@ -77,26 +73,62 @@ export function normalizeBase64(input: string): string {
  * type that consumed every byte and reproduces the input exactly is a real
  * match, not a prefix that happened to parse.
  */
+function roundTripsAs(name: XdrTypeName, base64: string): boolean {
+  try {
+    const type = xdr[name] as unknown as {
+      fromXDR(
+        data: string,
+        format: "base64"
+      ): { toXDR(format: "base64"): string };
+    };
+    return type.fromXDR(base64, "base64").toXDR("base64") === base64;
+  } catch {
+    // Not this type.
+    return false;
+  }
+}
+
+/** True when the blob parses as `name` at all, whether or not it round-trips. */
+function parsesAs(name: XdrTypeName, base64: string): boolean {
+  try {
+    (
+      xdr[name] as unknown as {
+        fromXDR(data: string, format: "base64"): unknown;
+      }
+    ).fromXDR(base64, "base64");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function identifyXdr(input: string): XdrTypeName | null {
   const base64 = normalizeBase64(input);
   if (!base64) return null;
 
   for (const name of CANDIDATE_XDR_TYPES) {
-    try {
-      const type = xdr[name] as unknown as {
-        fromXDR(
-          data: string,
-          format: "base64"
-        ): { toXDR(format: "base64"): string };
-      };
-      if (type.fromXDR(base64, "base64").toXDR("base64") === base64)
-        return name;
-    } catch {
-      // Not this type — keep going.
-    }
+    if (roundTripsAs(name, base64)) return name;
   }
   return null;
 }
+
+/**
+ * Every candidate type a base64 blob round-trips as, in candidate order.
+ *
+ * XDR carries no type tag, so a blob can legitimately round-trip as more
+ * than one type (a few zero bytes are both a TransactionMeta and an ScVal
+ * bool, say). Auto-detection then has to pick one arbitrarily; listing all
+ * of them lets the reader choose the interpretation they meant.
+ */
+export function identifyAllXdr(input: string): XdrTypeName[] {
+  const base64 = normalizeBase64(input);
+  if (!base64) return [];
+
+  return CANDIDATE_XDR_TYPES.filter((name) => roundTripsAs(name, base64));
+}
+
+/** Alias for {@link identifyAllXdr}. */
+export const identifyXdrCandidates = identifyAllXdr;
 
 function muxedAccountToAddress(account: xdr.MuxedAccount): string {
   try {
@@ -509,17 +541,45 @@ function summarize(type: XdrTypeName, base64: string): XdrField[] {
  *
  * This is deliberately a summary of the fields that matter when debugging a
  * Soroban transaction, not an exhaustive dump of every XDR field.
+ *
+ * `requestedType` defaults to "auto" (the first type the blob round-trips
+ * as). Naming a type decodes the blob as that type instead, which is how a
+ * blob that round-trips as more than one type — or as none of the
+ * candidates — can still be read the way its owner meant. A named type
+ * only has to parse, not round-trip; the summary is then the caller's
+ * responsibility. When the blob round-trips as several types the result
+ * lists them all in `candidates`, whichever interpretation was decoded.
  */
-export function decodeAnyXdr(input: string): XdrDecodeResult | null {
-  const type = identifyXdr(input);
+export function decodeAnyXdr(
+  input: string,
+  requestedType: XdrTypeSelection = "auto"
+): XdrDecodeResult | null {
+  const base64 = normalizeBase64(input);
+  if (!base64) return null;
+
+  const forced =
+    requestedType && requestedType !== "auto" ? requestedType : null;
+  if (forced && !isXdrTypeName(forced)) return null;
+  // A forced type that doesn't parse at all is a plain miss, not a partial
+  // decode: there are no fields to lose because there is nothing there.
+  if (forced && !parsesAs(forced, base64)) return null;
+
+  const candidates = identifyAllXdr(base64);
+  const type = forced ?? candidates[0] ?? null;
   if (!type) return null;
 
-  const base64 = normalizeBase64(input);
+  const ambiguous = candidates.length > 1 ? { candidates } : {};
   try {
-    return { type, fields: summarize(type, base64), partial: false };
+    return {
+      type,
+      fields: summarize(type, base64),
+      partial: false,
+      ...ambiguous,
+    };
   } catch {
-    // The type round-tripped but a field accessor didn't behave as expected.
-    // Report the type we're confident about, flagged so the page can say so.
-    return { type, fields: [], partial: true };
+    // The type parsed (and, unless forced, round-tripped) but a field
+    // accessor didn't behave as expected. Report the type we're confident
+    // about, flagged so the page can say so.
+    return { type, fields: [], partial: true, ...ambiguous };
   }
 }

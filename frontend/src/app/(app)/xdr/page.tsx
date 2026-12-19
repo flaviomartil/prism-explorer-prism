@@ -1,7 +1,11 @@
 import type { Metadata } from "next";
 import XdrDecoder from "@/components/XdrDecoder";
 import { decodeXdrAction } from "@/lib/actions";
-import { base64FromQueryParam } from "@/lib/xdr";
+import {
+  base64FromQueryParam,
+  isXdrTypeName,
+  type XdrTypeSelection,
+} from "@/lib/xdr";
 
 export const metadata: Metadata = {
   title: "XDR Decoder | Prism",
@@ -10,14 +14,17 @@ export const metadata: Metadata = {
 };
 
 interface Props {
-  searchParams: { input?: string };
+  searchParams: { input?: string; type?: string };
 }
 
 export default async function XdrPage({ searchParams }: Props) {
   const input = searchParams.input
     ? base64FromQueryParam(searchParams.input)
     : undefined;
-  const result = input ? await decodeXdrAction(input) : null;
+  const requestedType: XdrTypeSelection = isXdrTypeName(searchParams.type)
+    ? searchParams.type
+    : "auto";
+  const result = input ? await decodeXdrAction(input, requestedType) : null;
 
   return (
     <div>
@@ -29,7 +36,11 @@ export default async function XdrPage({ searchParams }: Props) {
         decoding and re-encoding each candidate and keeping the one that
         reproduces your input exactly.
       </p>
-      <XdrDecoder initialInput={input} initialResult={result} />
+      <XdrDecoder
+        initialInput={input}
+        initialResult={result}
+        initialType={requestedType}
+      />
     </div>
   );
 }
